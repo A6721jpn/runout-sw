@@ -1,0 +1,16 @@
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+artifacts/
+*.sldprt
+*.sldasm
+*.SLDPRT
+*.SLDASM
+*.step
+*.STEP
+*.stp
+*.STP
+__pycache__/
+.venv/
