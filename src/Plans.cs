@@ -26,6 +26,8 @@ namespace RunoutSw
             if (root == null || !root.ContainsKey("Version"))
                 throw new InvalidDataException("工程表の Version がありません。");
             CheckFields<Plan>(root);
+            if (root.TryGetValue("Insertion", out var insertion) && insertion != null)
+                InsertionPlan.CheckJson(insertion);
             foreach (string list in new[] { "Steps", "Poses" })
             {
                 if (!root.ContainsKey(list)) continue;
@@ -134,6 +136,7 @@ namespace RunoutSw
                 foreach (double value in new[] {pose.Xmm, pose.Ymm, pose.Zmm, pose.RxDeg, pose.RyDeg, pose.RzDeg})
                     CheckNumber(Math.Abs(value), true);
             }
+            if (plan.Insertion != null) InsertionPlan.Validate(plan, doc, included);
             plan.References = references;
             return ids;
         }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -12,19 +13,22 @@ namespace RunoutSw
         private readonly IModelDoc2 model;
         private readonly IModeler modeler;
         private readonly IMathUtility math;
+        private readonly CancellationToken cancellation;
         internal const double LinearNoiseMm = 1e-7;
         internal int DistanceQueries { get; private set; }
         internal int IntersectionQueries { get; private set; }
 
-        internal NativeChecks(ISldWorks app, IModelDoc2 model)
+        internal NativeChecks(ISldWorks app, IModelDoc2 model, CancellationToken cancellation = default)
         {
             this.model = model;
+            this.cancellation = cancellation;
             modeler = (IModeler)app.GetModeler();
             math = (IMathUtility)app.GetMathUtility();
         }
 
         internal MathTransform Transform(Pose p)
         {
+            cancellation.ThrowIfCancellationRequested();
             double k = Math.PI / 180;
             double cx = Math.Cos(p.RxDeg*k), cy = Math.Cos(p.RyDeg*k), cz = Math.Cos(p.RzDeg*k);
             double sx = Math.Sin(p.RxDeg*k), sy = Math.Sin(p.RyDeg*k), sz = Math.Sin(p.RzDeg*k);
@@ -53,6 +57,7 @@ namespace RunoutSw
 
         internal bool Interferes(List<(IBody2 A, IBody2 B)> pairs, bool narrowForVolume = true)
         {
+            cancellation.ThrowIfCancellationRequested();
             if (pairs.Count == 0) return false;
             IntersectionQueries++;
             object facesA = null, facesB = null, solids = null;
@@ -60,6 +65,7 @@ namespace RunoutSw
             if (narrowForVolume && pairs.Count > 1) options |= swCheckInterferenceOption_e.swBodyInterference_ReturnInterferingObject;
             bool hit = modeler.CheckInterference3(Dispatch(pairs.Select(p => p.A)), Dispatch(pairs.Select(p => p.B)),
                 (int)options, ref facesA, ref facesB, ref solids);
+            cancellation.ThrowIfCancellationRequested();
             if (hit && solids is object[] returned && returned.Length >= 2)
             {
                 // The returned objects are participating inputs, not the intersection solids.
@@ -78,6 +84,7 @@ namespace RunoutSw
         // Never use a failed or empty local probe to rule out an interference.
         internal bool OverlapsNear(NativeSolid a, NativeSolid b, Point3 point)
         {
+            cancellation.ThrowIfCancellationRequested();
             const double size = 0.005; // 5 mm search window, independent of the design clearance.
             if (a.FaceCount > b.FaceCount) (a, b) = (b, a);
             try
@@ -101,20 +108,12 @@ namespace RunoutSw
             double volume = 0;
             foreach (var pair in pairs)
             {
-                var target = (IBody2)pair.A.Copy();
-                var tool = (IBody2)pair.B.Copy();
-                if (target == null || tool == null) return null;
-                var pieces = target.Operations2((int)swBodyOperationType_e.SWBODYINTERSECT, tool, out int error) as object[];
-                if (error != (int)swBodyOperationError_e.swBodyOperationNoError)
-                {
-                    if (!retry) return null;
-                    bool hit = modeler.CheckInterferenceBetweenTwoBodies(pair.A, pair.B, false, out _, out _, out object raw);
-                    pieces = raw as object[];
-                    if (!hit || pieces == null || pieces.Length == 0) return null;
-                }
-                if (pieces == null) continue;
+                cancellation.ThrowIfCancellationRequested();
+                var pieces = IntersectionPieces(pair.A, pair.B, retry);
+                if (pieces == null) return null;
                 foreach (IBody2 piece in pieces)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     var mass = (double[])piece.GetMassProperties(1);
                     if (mass == null || mass.Length < 5 || !(mass[3] > 0 && mass[4] > 0) || double.IsInfinity(mass[3]))
                         return null;
@@ -124,41 +123,159 @@ namespace RunoutSw
             return volume > 0 && !double.IsInfinity(volume) ? volume : (double?)null;
         }
 
+        private object[] IntersectionPieces(IBody2 a, IBody2 b, bool retry)
+        {
+            var target = a.Copy() as IBody2;
+            cancellation.ThrowIfCancellationRequested();
+            var tool = b.Copy() as IBody2;
+            if (target == null || tool == null) return null;
+            try
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var pieces = target.Operations2((int)swBodyOperationType_e.SWBODYINTERSECT, tool, out int error) as object[];
+                if (error == (int)swBodyOperationError_e.swBodyOperationNoError)
+                    return pieces ?? Array.Empty<object>();
+            }
+            catch (COMException) when (retry) { }
+            if (!retry) return null;
+            cancellation.ThrowIfCancellationRequested();
+            bool hit = modeler.CheckInterferenceBetweenTwoBodies(a, b, false, out _, out _, out object raw);
+            return hit ? raw as object[] : null;
+        }
+
+        internal List<Box3> IntersectionRegions(NativeItem moving, NativeItem target,
+                                                CancellationToken cancellation, out bool complete)
+        {
+            var bounds = new List<Box3>();
+            complete = true;
+            foreach (var fixedSolid in target.Solids)
+            foreach (var movingSolid in moving.Solids)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                try
+                {
+                    if (LowerBound(fixedSolid.PlacedBounds, movingSolid.PlacedBounds) > LinearNoiseMm) continue;
+                    var fixedCopy = fixedSolid.Body.Copy() as IBody2;
+                    var movingCopy = movingSolid.Body.Copy() as IBody2;
+                    if (fixedCopy == null || movingCopy == null)
+                    {
+                        complete = false;
+                        continue;
+                    }
+                    // The Boolean used for volume can return only one of several thin overlaps.
+                    // Ask the modeler for all interference solids of the placed pair directly.
+                    IntersectionQueries++;
+                    if (!modeler.CheckInterference(fixedCopy, movingCopy, false, out _, out _, out var raw)) continue;
+                    if (!(raw is object[] pieces) || pieces.Length == 0)
+                    {
+                        complete = false;
+                        continue;
+                    }
+                    foreach (var piece in pieces)
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (!(piece is IBody2 solid))
+                        {
+                            complete = false;
+                            continue;
+                        }
+                        var box = NativeSolid.ReadBounds(solid, null, out _, cancellation);
+                        if (box.Min.X < box.Max.X && box.Min.Y < box.Max.Y && box.Min.Z < box.Max.Z)
+                            bounds.Add(box);
+                        else complete = false;
+                    }
+                }
+                catch (COMException) { complete = false; }
+                catch (InvalidOperationException) { complete = false; }
+            }
+            return bounds;
+        }
+
         internal Finding Inspect(NativeItem first, NativeItem second, double required, string pose = null,
-                                 double distanceLimit = double.PositiveInfinity, bool measureVolume = true)
+                                 double distanceLimit = double.PositiveInfinity, bool measureVolume = true,
+                                 bool retainInterference = false)
+        {
+            Finding result = null;
+            foreach (var stage in InspectSteps(first, second, required, finding => result = finding, pose,
+                                               distanceLimit, measureVolume, retainInterference)) { }
+            return result;
+        }
+
+        internal IEnumerable<string> InspectSteps(NativeItem first, NativeItem second, double required, Action<Finding> complete,
+                                                   string pose = null, double distanceLimit = double.PositiveInfinity,
+                                                   bool measureVolume = true, bool retainInterference = false)
         {
             double minimum = double.PositiveInfinity, unmeasured = double.PositiveInfinity;
+            Point3? closest = null;
             var overlapping = new List<(IBody2 A, IBody2 B)>();
             var candidates = new List<(IBody2 A, IBody2 B, double Bound)>();
+            int pairs = 0;
             foreach (var a in first.Solids)
             foreach (var b in second.Solids)
             {
+                if ((pairs++ & 31) == 0) yield return "実体の範囲を確認中";
+                cancellation.ThrowIfCancellationRequested();
                 double lower = LowerBound(a.PlacedBounds, b.PlacedBounds);
                 if (lower <= LinearNoiseMm) overlapping.Add((a.Body, b.Body));
                 if (lower > distanceLimit + LinearNoiseMm) unmeasured = Math.Min(unmeasured, lower);
                 else candidates.Add((a.Body, b.Body, lower));
             }
+            if (overlapping.Count > 0) yield return "実体の干渉を確認中";
             if (Interferes(overlapping))
             {
+                if (measureVolume) yield return "干渉体積を測定中";
                 double? volume;
                 try { volume = measureVolume ? IntersectionVolume(overlapping) : null; }
                 catch (COMException) { volume = null; }
-                return Assess(first.Id, second.Id, pose, required, true, volume, 0, null);
+                catch (Exception ex) when (retainInterference &&
+                    (ex is InvalidCastException || ex is InvalidOperationException)) { volume = null; }
+                cancellation.ThrowIfCancellationRequested();
+                complete(Assess(first.Id, second.Id, pose, required, true, volume, 0, null));
+                yield break;
             }
             candidates.Sort((a, b) => a.Bound.CompareTo(b.Bound));
             foreach (var candidate in candidates)
             {
                 if (minimum == 0 || candidate.Bound > minimum + LinearNoiseMm) break;
+                yield return "最小すきまを測定中";
+                cancellation.ThrowIfCancellationRequested();
                 DistanceQueries++;
-                double distance = 1000 * model.ClosestDistance(candidate.A, candidate.B, out _, out _);
-                if (!(distance >= 0) || double.IsInfinity(distance) || distance + LinearNoiseMm < candidate.Bound)
-                    throw new InvalidOperationException("最小すきまを確定できません。");
-                minimum = Math.Min(minimum, distance);
+                Finding failure = null;
+                try
+                {
+                    double distance = 1000 * model.ClosestDistance(candidate.A, candidate.B, out var point, out _);
+                    cancellation.ThrowIfCancellationRequested();
+                    if (!(distance >= 0) || double.IsInfinity(distance) || distance + LinearNoiseMm < candidate.Bound)
+                        throw new InvalidOperationException("最小すきまを確定できません。");
+                    if (distance < minimum)
+                    {
+                        minimum = distance;
+                        if (retainInterference && distance <= LinearNoiseMm && point is double[] xyz && xyz.Length == 3 &&
+                            xyz.All(value => Math.Abs(value) <= 1e27))
+                            closest = new Point3(xyz, 0) * 1000;
+                    }
+                }
+                catch (Exception ex) when (retainInterference &&
+                    (ex is COMException || ex is InvalidOperationException))
+                {
+                    failure = new Finding
+                    {
+                        Kind = pose == null ? "Static" : "Pose", Stage = pose, First = first.Id, Second = second.Id,
+                        Verdict = "Unknown", Interference = false, VolumeMm3 = 0, Detail = ex.Message
+                    };
+                }
+                if (failure != null)
+                {
+                    complete(failure);
+                    yield break;
+                }
             }
             if (double.IsInfinity(Math.Min(minimum, unmeasured))) throw new InvalidOperationException("測定できるソリッドがありません。");
             bool measured = minimum <= unmeasured;
-            return Assess(first.Id, second.Id, pose, required, false, 0, measured ? minimum : (double?)null,
-                          measured ? (double?)null : unmeasured);
+            var finding = Assess(first.Id, second.Id, pose, required, false, 0, measured ? minimum : (double?)null,
+                                 measured ? (double?)null : unmeasured);
+            if (measured) finding.ClosestPoint = closest;
+            complete(finding);
         }
 
         internal static Finding Assess(string first, string second, string pose, double required, bool interference, double? volume,

@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -15,10 +14,13 @@ namespace RunoutSw
         private static readonly Color Caution = Color.FromArgb(145, 84, 3);
         private static readonly Color Border = Color.FromArgb(209, 219, 228);
 
-        private readonly IHost host;
+        private readonly InspectionHost host;
         private DocumentInfo document;
         private Report report;
-        private CancellationTokenSource running;
+        private readonly IWin32Window owner;
+        private InspectionProgress running;
+        private bool restoring;
+        private bool shuttingDown;
         private readonly ToolTip tips = new ToolTip { AutoPopDelay = 20000 };
         private readonly Label title = Caption("文書を読み込み中…");
         private readonly Label status = Caption("");
@@ -36,9 +38,10 @@ namespace RunoutSw
 
         internal bool IsRunning => running != null;
 
-        internal InspectionForm(IHost host)
+        internal InspectionForm(InspectionHost host, IWin32Window owner)
         {
             this.host = host;
+            this.owner = owner;
             SuspendLayout();
             Text = "Runout  |  組立検証";
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -67,6 +70,7 @@ namespace RunoutSw
             AddPage("検査対象", IncludePanel());
             AddPage("組立順", MotionPanel(steps, false));
             AddPage("指定姿勢", MotionPanel(poses, true));
+            insertionPage = AddPage("差し込み", InsertionPanel());
             resultsPage = AddPage("検査結果", ResultPanel());
 
             var load = ActionButton("条件を開く", LoadSettings);
@@ -98,9 +102,10 @@ namespace RunoutSw
             footer.BackColor = Color.White;
             tabs.Margin = new Padding(10, 9, 10, 2);
             Controls.Add(Stack(tabs, header, tabs, settings, footer));
-            Shown += (s, e) =>
+            // Initialize during Show(), before an external caller can display a saved report.
+            Load += (s, e) =>
             {
-                foreach (var grid in new[] { parts, steps, poses, results })
+                foreach (var grid in new[] { parts, steps, poses, results, insertionResults })
                 {
                     foreach (DataGridViewColumn col in grid.Columns)
                         if (col.AutoSizeMode != DataGridViewAutoSizeColumnMode.Fill)
@@ -123,9 +128,13 @@ namespace RunoutSw
 
         internal void Shutdown()
         {
+            shuttingDown = true;
             running?.Cancel();
+            running?.Dismiss();
             Dispose();
         }
+
+        protected override bool ShowWithoutActivation => restoring;
 
         private void DetailedSettingsChanged(object sender, EventArgs args)
         {
@@ -290,13 +299,6 @@ namespace RunoutSw
             }
         }
 
-        private sealed class Updates : IProgress<string>
-        {
-            private readonly Action<string> post;
-            internal Updates(Action<string> post) { this.post = post; }
-            public void Report(string message) => post(message);
-        }
-
         private bool Post(Action action)
         {
             if (IsDisposed || !IsHandleCreated) return false;
@@ -304,7 +306,7 @@ namespace RunoutSw
             catch (InvalidOperationException) { return false; }
         }
 
-        private void RunOrCancel(bool quickOnly = false, Plan request = null)
+        private void RunOrCancel(bool quickOnly = false, Plan request = null, bool refreshGeometry = false)
         {
             if (IsRunning)
             {
@@ -314,61 +316,48 @@ namespace RunoutSw
             }
 
             var plan = request ?? ReadPlan(quickOnly);
-            CheckActiveDocument();
-            InvalidateReport();
-            var cts = new CancellationTokenSource();
-            running = cts;
-            quick.Enabled = header.Enabled = tabs.Enabled = settings.Enabled = false;
-            run.Text = "検査を中止";
-            run.BackColor = Fault;
-            Notice(plan.AutoSequence ? "組立順を探索します。検査対象と最小すきまを使います。" :
-                quickOnly ? "高速干渉　完成位置のみを検査します。距離・体積・肉厚・工程は省略します。" : "検査を開始しています…");
-            var progress = new Updates(line => Post(() =>
-            {
-                if (running == cts && !cts.IsCancellationRequested) Notice(line);
-            }));
+            string message = plan.Insertion != null ? "差し込み経路と指定位置を検査しています…" :
+                plan.AutoSequence ? "組立順を探索します。検査対象と最小すきまを使います。" :
+                quickOnly ? "高速干渉　完成位置のみを検査します。距離・体積・肉厚・工程は省略します。" : "検査を開始しています…";
+            var progress = running = new InspectionProgress(message, owner.Handle, Bounds);
             try
             {
-                host.RunAsync(plan, progress, cts.Token, ShowConfirmed).ContinueWith(done =>
+                Hide();
+                host.RunAsync(plan, progress, ValidateDocument, refreshGeometry, InvalidateReport).ContinueWith(done =>
                 {
-                    if (!Post(() => Complete(done))) cts.Dispose();
+                    progress.Finish();
+                    Post(() => Complete(done, progress));
                 }, TaskScheduler.Default);
             }
             catch
             {
-                RestoreControls();
+                progress.Finish();
+                RestorePanel();
                 throw;
             }
         }
 
-        private void Complete(Task<Report> task)
+        private void Complete(Task<Report> task, InspectionProgress progress)
         {
-            bool canceled = running.IsCancellationRequested;
-            RestoreControls();
+            if (shuttingDown) return;
             try
             {
                 var result = task.GetAwaiter().GetResult();
-                if (canceled) throw new OperationCanceledException();
                 if (result.Sequence?.Complete == true) FillSteps(result.Sequence.Steps);
                 ShowReport(result);
             }
-            catch (OperationCanceledException) { Notice("検査を中止しました。"); }
+            catch (Exception) when (progress.Token.IsCancellationRequested) { Notice("検査を中止しました。"); }
             catch (Exception ex) { Notice(ex.Message, true); }
+            finally { RestorePanel(); }
         }
 
-        private void RestoreControls()
+        private void RestorePanel()
         {
-            running.Dispose();
             running = null;
-            if (report == null && visible.Length != 0)
-            {
-                FilterResults();
-                summary.Text = "未検査";
-                summary.ForeColor = Muted;
-            }
-            quick.Enabled = header.Enabled = tabs.Enabled = settings.Enabled = true;
-            run.Text = "検査を実行";
-            run.BackColor = Teal;
+            if (shuttingDown) return;
+            restoring = true;
+            try { Show(owner); }
+            finally { restoring = false; }
         }
     }
 }

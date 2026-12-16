@@ -39,10 +39,10 @@ namespace RunoutSw
         }
 
         internal double? FirstHit(Mesh moving, Mesh target, double dx, double dy, double dz, double clearance,
-                                  bool allowInitialTouch = false)
+                                  bool allowInitialTouch = false, Point3 startOffset = default)
         {
             var delta = new Point3(dx, dy, dz);
-            var search = new Search(this, moving, target, delta, clearance, allowInitialTouch);
+            var search = new Search(this, moving, target, delta, clearance, allowInitialTouch, startOffset);
             double first = search.Run();
             return double.IsPositiveInfinity(first) ? (double?)null : first * Math.Sqrt(delta.Squared);
         }
@@ -56,10 +56,10 @@ namespace RunoutSw
         }
 
         private static double Evaluate(double[] a, int i, double[] b, int j, Point3 delta, double? clearance,
-                                       double releaseLength)
+                                       double releaseLength, Point3 startOffset = default)
         {
             var origin = new Point3(b, j);
-            var moving = new Facet(a, i, origin);
+            var moving = new Facet(a, i, origin).Offset(startOffset);
             var target = new Facet(b, j, origin);
             double value = clearance.HasValue
                 ? TriangleQuery.Sweep(moving, target, delta, clearance.Value, releaseLength)
@@ -106,16 +106,17 @@ namespace RunoutSw
             private readonly Geometry engine;
             private readonly Mesh moving, target;
             private readonly Point3 delta;
+            private readonly Point3 startOffset;
             private readonly double? clearance;
             private readonly double releaseLength;
             private int pending, warm, visits;
             private double best = double.PositiveInfinity;
 
             internal Search(Geometry engine, Mesh moving, Mesh target, Point3 delta, double? clearance,
-                            bool allowInitialTouch = false)
+                            bool allowInitialTouch = false, Point3 startOffset = default)
             {
                 if (engine.disposed) throw new ObjectDisposedException(nameof(Geometry));
-                if (moving == null || target == null || !(delta.Squared <= 1e60) ||
+                if (moving == null || target == null || !(delta.Squared <= 1e60) || !(startOffset.Squared <= 1e60) ||
                     (clearance.HasValue && !(clearance.Value >= 0 && clearance.Value <= 1e30)))
                     throw new InvalidOperationException("形状、移動量またはすきまが不正です。");
 
@@ -123,6 +124,7 @@ namespace RunoutSw
                 this.moving = moving;
                 this.target = target;
                 this.delta = delta;
+                this.startOffset = startOffset;
                 this.clearance = clearance;
                 if (allowInitialTouch && clearance == 0 && delta.Squared > 1e-18)
                     releaseLength = Math.Sqrt(delta.Squared);
@@ -148,7 +150,8 @@ namespace RunoutSw
                     double first = 0, last = Math.Min(1, best);
                     double r = clearance.Value + 2 * TriangleQuery.Epsilon;
                     for (int k = 0; k < 3; k++)
-                        if (!TriangleQuery.Clip(b.Min[k] - a.Max[k] - r, b.Max[k] - a.Min[k] + r,
+                        if (!TriangleQuery.Clip(b.Min[k] - a.Max[k] - startOffset[k] - r,
+                                                b.Max[k] - a.Min[k] - startOffset[k] + r,
                                                 delta[k], ref first, ref last))
                             return double.PositiveInfinity;
                     return first;
@@ -201,11 +204,13 @@ namespace RunoutSw
                 {
                     if (warm > 0) warm--;
                     best = Math.Min(best, Evaluate(moving.Triangles, i, target.Triangles, j, delta, clearance,
-                                                   releaseLength));
+                                                   releaseLength, startOffset));
                     return;
                 }
                 if (engine.pairs == null) engine.pairs = new double[Capacity * 18];
                 Array.Copy(moving.Triangles, i, engine.pairs, pending * 18, 9);
+                if (startOffset.Squared != 0)
+                    for (int axis = 0; axis < 9; axis++) engine.pairs[pending * 18 + axis] += startOffset[axis % 3];
                 Array.Copy(target.Triangles, j, engine.pairs, pending * 18 + 9, 9);
                 pending++;
                 if (pending == Capacity ||

@@ -19,6 +19,7 @@ namespace RunoutSw
     {
         private const int Group = AddinIdentity.CommandGroup;
         private ISldWorks app;
+        private DSldWorksEvents_Event appEvents;
         private ICommandManager commands;
         private Control dispatcher;
         private InspectionForm form;
@@ -41,12 +42,14 @@ namespace RunoutSw
                 var group = commands.CreateCommandGroup2(Group, AddinIdentity.Title, "組立検証", AddinIdentity.Title, -1, false, ref error);
                 if (group == null) throw new InvalidOperationException("Runout SW command group " + error);
                 int index = group.AddCommandItem2("組立と肉厚を検査...", -1,
-                    "干渉、すきま、組立経路、指定姿勢、肉厚を検査", "Runout SW", -1,
+                    "干渉、すきま、組立経路、差し込み、指定姿勢、肉厚を検査", "Runout SW", -1,
                     nameof(OpenPanel), nameof(CanOpen), 1, (int)swCommandItemType_e.swMenuItem);
                 group.HasMenu = true;
                 group.HasToolbar = false;
                 if (index < 0 || !group.Activate())
                     throw new InvalidOperationException("Runout SW menu registration failed.");
+                appEvents = (DSldWorksEvents_Event)app;
+                appEvents.ActiveModelDocChangeNotify += ActiveDocumentChanged;
                 return true;
             }
             catch (Exception error)
@@ -62,16 +65,25 @@ namespace RunoutSw
             try
             {
                 form?.Shutdown();
+                host?.Reset();
+                if (appEvents != null) appEvents.ActiveModelDocChangeNotify -= ActiveDocumentChanged;
                 commands?.RemoveCommandGroup2(Group, true);
             }
             catch (Exception error) { RecordError(error); }
             form = null;
             host = null;
+            appEvents = null;
             commands = null;
             app = null;
             dispatcher?.Dispose();
             dispatcher = null;
             return true;
+        }
+
+        private int ActiveDocumentChanged()
+        {
+            host?.ClearContactPreview();
+            return 0;
         }
 
         private T OnUi<T>(Func<T> action)
@@ -91,6 +103,7 @@ namespace RunoutSw
 
         public int CanOpen()
         {
+            if (form?.IsRunning == true || host?.IsRunning == true) return 0;
             try { var doc = app?.IActiveDoc2; return doc is IAssemblyDoc || doc is IPartDoc ? 1 : 0; }
             catch (COMException) { return 0; }
         }
@@ -99,10 +112,19 @@ namespace RunoutSw
 
         public void OpenPlan(string path) => OnUi(() =>
         {
-            if (form?.IsRunning == true) throw new InvalidOperationException("画面での検査が進行中です。");
+            RequireIdle();
             var plan = host.LoadPlan(path);
             ShowPanel();
             form.LoadSettings(plan);
+            return true;
+        });
+
+        public void OpenReport(string path) => OnUi(() =>
+        {
+            RequireIdle();
+            var report = host.LoadReport(path);
+            ShowPanel();
+            form.ShowSavedReport(report);
             return true;
         });
 
@@ -110,11 +132,13 @@ namespace RunoutSw
         {
             try
             {
+                if (form?.IsRunning == true || host?.IsRunning == true) return true;
                 if (form == null || form.IsDisposed)
                 {
-                    form = new InspectionForm(host);
+                    var owner = new Owner((IFrame)app.Frame());
+                    form = new InspectionForm(host, owner);
                     form.FormClosed += (s, e) => { form = null; host?.Reset(); };
-                    form.Show(new Owner((IFrame)app.Frame()));
+                    form.Show(owner);
                 }
                 else
                 {
@@ -130,7 +154,11 @@ namespace RunoutSw
             }
         }
 
-        public string Describe() => OnUi(() => Plans.Encode(host.ReadDocument()));
+        public string Describe() => OnUi(() =>
+        {
+            RequireIdle();
+            return Plans.Encode(host.ReadDocument());
+        });
 
         public string Inspect(string planJson) => Inspect(planJson, false);
 
@@ -138,13 +166,46 @@ namespace RunoutSw
 
         private string Inspect(string planJson, bool fresh) => OnUi(() =>
         {
-            if (form?.IsRunning == true) throw new InvalidOperationException("画面での検査が進行中です。");
+            RequireIdle();
             if (fresh) host.Reset();
             return Plans.Encode(host.Run(planJson));
         });
 
+        public string InspectInsertion(string planJson) => OnUi(() =>
+        {
+            RequireIdle();
+            return host.InsertionSummary(host.Run(planJson, insertionOnly: true));
+        });
+
+        public string GetInsertionDetails(string resultKey) => OnUi(() =>
+        {
+            RequireIdle();
+            var result = host.FindInsertionResult(resultKey);
+            return Plans.Encode(new { result.Plan, result.Insertion });
+        });
+
+        public string ShowContactPreview(string resultKey, string regionId) => OnUi(() =>
+        {
+            RequireIdle();
+            host.ClearContactPreview();
+            return host.ShowContactPreview(host.FindInsertionResult(resultKey), regionId);
+        });
+
+        public void ClearContactPreview() => OnUi(() =>
+        {
+            host.ClearContactPreview();
+            return true;
+        });
+
+        private void RequireIdle()
+        {
+            if (form?.IsRunning == true || host?.IsRunning == true)
+                throw new InvalidOperationException("検査が進行中です。");
+        }
+
         public void SelectPair(string first, string second) => OnUi(() =>
         {
+            RequireIdle();
             host.Select(first, second);
             return true;
         });
