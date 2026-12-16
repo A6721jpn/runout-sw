@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace RunoutSw
 {
@@ -15,13 +16,14 @@ namespace RunoutSw
 
         internal long Cost => bodies.Where(b => b.Test.Candidate).Sum(b => (long)b.A.FaceCount * b.B.FaceCount);
 
-        internal QuickPair(NativeItem first, NativeItem second, List<Geometry.SurfacePair> pending)
+        internal QuickPair(NativeItem first, NativeItem second, List<Geometry.SurfacePair> pending, CancellationToken cancellation)
         {
             First = first.Id;
             Second = second.Id;
             foreach (var a in first.Solids)
             foreach (var b in second.Solids)
             {
+                cancellation.ThrowIfCancellationRequested();
                 var boxA = a.Display == null ? a.Bounds : a.Bounds.Union(a.Display.Root.Bounds);
                 var boxB = b.Display == null ? b.Bounds : b.Bounds.Union(b.Display.Root.Bounds);
                 double gap = NativeChecks.LowerBound(boxA, boxB);

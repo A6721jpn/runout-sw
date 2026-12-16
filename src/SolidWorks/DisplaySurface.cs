@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -11,7 +12,8 @@ namespace RunoutSw
     {
         // Use the underlying part only if it matches the instance and no body was
         // modified by assembly features. Fall back to individual faces on any doubt.
-        internal static Mesh[] ReadPart(IComponent2 component, object bodyInfo, double[] placement, NativeSolid[] solids)
+        internal static Mesh[] ReadPart(IComponent2 component, object bodyInfo, double[] placement, NativeSolid[] solids,
+                                        CancellationToken cancellation)
         {
             int n = solids.Length;
             if ((n > 1 && n < 8) || !NativeItem.NormalBodies(n, bodyInfo)) return null;
@@ -32,8 +34,8 @@ namespace RunoutSw
                 var raw = part.GetTessTriangles(true) as float[];
                 if (!Valid(raw) || raw.Length / 9 != count) return null;
                 var vertices = new double[raw.Length];
-                Transform(raw, placement, vertices, 0);
-                return n == 1 ? new[] { new Mesh(vertices) } : Split(vertices, solids);
+                Transform(raw, placement, vertices, 0, cancellation);
+                return n == 1 ? new[] { new Mesh(vertices) } : Split(vertices, solids, cancellation);
             }
             catch (COMException) { return null; }
             catch (InvalidOperationException) { return null; }
@@ -41,7 +43,7 @@ namespace RunoutSw
 
         // Facet order does not identify bodies. Keep a facet in every box that
         // could own it. Excessive duplication or incomplete coverage cancels the batch.
-        private static Mesh[] Split(double[] points, NativeSolid[] solids)
+        private static Mesh[] Split(double[] points, NativeSolid[] solids, CancellationToken cancellation)
         {
             var pad = new Point3(1, 1, 1) * Geometry.ScreeningBandMm;
             var boxes = solids.Select(b => new Box3(b.Bounds.Min - pad, b.Bounds.Max + pad)).ToArray();
@@ -49,6 +51,7 @@ namespace RunoutSw
             int entries = 0;
             for (int i = 0; i < points.Length; i += 9)
             {
+                cancellation.ThrowIfCancellationRequested();
                 var tri = Box3.Face(points, i);
                 int before = entries;
                 for (int j = 0; j < boxes.Length; j++)
@@ -65,6 +68,7 @@ namespace RunoutSw
             var result = new Mesh[solids.Length];
             for (int i = 0; i < solids.Length; i++)
             {
+                cancellation.ThrowIfCancellationRequested();
                 var offsets = members[i];
                 if (offsets.Count < solids[i].FaceCount) return null;
                 var body = new double[offsets.Count * 9];
@@ -80,7 +84,7 @@ namespace RunoutSw
         }
 
         // Temporary transformed solids do not retain the source's display facets.
-        internal static Mesh Read(IBody2 source, double[] placement, int faceCount)
+        internal static Mesh Read(IBody2 source, double[] placement, int faceCount, CancellationToken cancellation)
         {
             try
             {
@@ -90,6 +94,7 @@ namespace RunoutSw
                 int count = 0;
                 for (int i = 0; i < faces.Length; i++)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     var values = ((IFace2)faces[i]).GetTessTriangles(true) as float[];
                     if (!Valid(values)) return null;
                     triangles[i] = values;
@@ -99,7 +104,7 @@ namespace RunoutSw
                 int offset = 0;
                 foreach (var values in triangles)
                 {
-                    Transform(values, placement, points, offset);
+                    Transform(values, placement, points, offset, cancellation);
                     offset += values.Length;
                 }
                 return new Mesh(points);
@@ -110,15 +115,20 @@ namespace RunoutSw
 
         private static bool Valid(float[] values) => values != null && values.Length > 0 && values.Length % 9 == 0;
 
-        private static void Transform(float[] values, double[] t, double[] points, int offset)
+        private static void Transform(float[] values, double[] t, double[] points, int offset, CancellationToken cancellation)
         {
             if (t == null)
             {
-                for (int i = 0; i < values.Length; i++) points[offset + i] = values[i] * 1000.0;
+                for (int i = 0; i < values.Length; i++)
+                {
+                    if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
+                    points[offset + i] = values[i] * 1000.0;
+                }
                 return;
             }
             for (int i = 0; i < values.Length; i += 3)
             {
+                if ((i & 1023) == 0) cancellation.ThrowIfCancellationRequested();
                 double x = values[i], y = values[i + 1], z = values[i + 2];
                 for (int k = 0; k < 3; k++)
                     points[offset + i + k] = 1000 * ((x * t[k] + y * t[k + 3] + z * t[k + 6]) * t[12] + t[k + 9]);

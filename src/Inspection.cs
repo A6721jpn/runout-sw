@@ -15,7 +15,7 @@ namespace RunoutSw
         internal readonly Dictionary<(string, string), Finding> Pairs = new Dictionary<(string, string), Finding>();
     }
 
-    internal sealed class Inspection
+    internal sealed partial class Inspection
     {
         internal readonly NativeScene Scene;
         private readonly InspectionCache cache;
@@ -37,8 +37,10 @@ namespace RunoutSw
             this.plan = plan;
             cancellation = token;
             ids = Plans.Validate(plan, scene.Info);
+            if (plan.Insertion != null)
+                ids = new[] { plan.Insertion.Moving }.Concat(plan.Insertion.Targets).ToList();
             pathLimits = plan.Steps.ToDictionary(s => s.Moving, s => s.ClearanceMm ?? plan.ClearanceMm);
-            native = new NativeChecks(app, scene.Model);
+            native = new NativeChecks(app, scene.Model, cancellation);
             report = new Report
             {
                 RunoutSwVersion = typeof(Inspection).Assembly.GetName().Version.ToString(),
@@ -57,41 +59,60 @@ namespace RunoutSw
             });
         }
 
-        private void Pair(string a, string b, Pose pose = null, NativeItem transformed = null)
+        internal static IEnumerable<string> CaptureSteps(IEnumerable<string> steps, Action<Exception> failed)
+        {
+            using (var work = steps.GetEnumerator())
+            {
+                while (true)
+                {
+                    bool available;
+                    try { available = work.MoveNext(); }
+                    catch (Exception error) when (!(error is OperationCanceledException))
+                    {
+                        failed(error);
+                        break;
+                    }
+                    if (!available) break;
+                    yield return work.Current;
+                }
+            }
+        }
+
+        private IEnumerable<string> Pair(string a, string b, Pose pose = null, NativeItem transformed = null)
         {
             string kind = pose == null ? "Static" : "Pose";
             if (!items.ContainsKey(a) || !items.ContainsKey(b))
             {
                 Missing(kind, a, b, pose?.Id, "いずれかのボディを取得できません。入力の結果を確認してください。");
-                return;
+                yield break;
             }
-            try
+            var limit = plan.ClearanceMm > 0 ? plan.ClearanceMm : double.NegativeInfinity;
+            if (plan.MeasureAllDistances || ids.Count == 2 || pose != null) limit = double.PositiveInfinity;
+            else
             {
-                var limit = plan.ClearanceMm > 0 ? plan.ClearanceMm : double.NegativeInfinity;
-                if (plan.MeasureAllDistances || ids.Count == 2 || pose != null) limit = double.PositiveInfinity;
-                else
-                {
-                    if (pathLimits.TryGetValue(a, out var first)) limit = Math.Max(limit, first);
-                    if (pathLimits.TryGetValue(b, out var second)) limit = Math.Max(limit, second);
-                }
-                var key = string.CompareOrdinal(a, b) < 0 ? (a, b) : (b, a);
-                Finding finding;
-                if (pose == null && cache.Pairs.TryGetValue(key, out var prior) &&
-                    (prior.DistanceMm.HasValue || prior.DistanceLowerBoundMm > limit + NativeChecks.LinearNoiseMm))
-                {
-                    report.ReusedPairs++;
-                    finding = NativeChecks.Assess(a, b, null, plan.ClearanceMm, prior.Interference.Value, prior.VolumeMm3,
-                                                  prior.DistanceMm, prior.DistanceLowerBoundMm);
-                }
-                else
-                {
-                    finding = native.Inspect(transformed ?? items[a], items[b], plan.ClearanceMm, pose?.Id, limit);
-                    if (pose == null) cache.Pairs[key] = finding;
-                }
-                report.Findings.Add(finding);
-                if (pose == null) stationary[(a, b)] = stationary[(b, a)] = finding;
+                if (pathLimits.TryGetValue(a, out var first)) limit = Math.Max(limit, first);
+                if (pathLimits.TryGetValue(b, out var second)) limit = Math.Max(limit, second);
             }
-            catch (Exception ex) { Missing(kind, a, b, pose?.Id, ex.Message); }
+            var key = string.CompareOrdinal(a, b) < 0 ? (a, b) : (b, a);
+            Finding finding = null;
+            if (pose == null && cache.Pairs.TryGetValue(key, out var prior) &&
+                (prior.DistanceMm.HasValue || prior.DistanceLowerBoundMm > limit + NativeChecks.LinearNoiseMm))
+            {
+                report.ReusedPairs++;
+                finding = NativeChecks.Assess(a, b, null, plan.ClearanceMm, prior.Interference.Value, prior.VolumeMm3,
+                                              prior.DistanceMm, prior.DistanceLowerBoundMm);
+            }
+            else
+            {
+                var check = native.InspectSteps(transformed ?? items[a], items[b], plan.ClearanceMm, value => finding = value,
+                                                pose?.Id, limit);
+                foreach (var stage in CaptureSteps(check, ex => Missing(kind, a, b, pose?.Id, ex.Message)))
+                    yield return $"{stage}　{a} / {b}";
+                if (finding == null) yield break;
+                if (pose == null) cache.Pairs[key] = finding;
+            }
+            report.Findings.Add(finding);
+            if (pose == null) stationary[(a, b)] = stationary[(b, a)] = finding;
         }
 
         internal Task PendingCalculation { get; private set; }
@@ -147,8 +168,9 @@ namespace RunoutSw
                     }
                     else
                     {
-                        try { targets.Add(new QuickPair(items[a], items[b], queries)); }
-                        catch (Exception error) { if (!plan.AutoSequence) Missing("Static", a, b, null, error.Message); }
+                        try { targets.Add(new QuickPair(items[a], items[b], queries, cancellation)); }
+                        catch (Exception error) when (!(error is OperationCanceledException))
+                        { if (!plan.AutoSequence) Missing("Static", a, b, null, error.Message); }
                     }
                 }
                 yield return $"高速干渉　候補を抽出中　{i+1} / {ids.Count} 点";
@@ -159,8 +181,8 @@ namespace RunoutSw
                 {
                     PendingCalculation = Task.Run(() => Screen(queries), cancellation);
                     yield return "高速干渉　表示形状から候補を絞っています…";
-                    PendingCalculation.GetAwaiter().GetResult();
-                    PendingCalculation = null;
+                    try { PendingCalculation.GetAwaiter().GetResult(); }
+                    finally { PendingCalculation = null; }
                 }
                 else Screen(queries);
             }
@@ -175,32 +197,32 @@ namespace RunoutSw
                     cache.Pairs[(target.First, target.Second)] = finding;
                     RecordScreening(finding, false);
                 }
-                catch (Exception error) { if (!plan.AutoSequence) Missing("Static", target.First, target.Second, null, error.Message); }
+                catch (Exception error) when (!(error is OperationCanceledException))
+                { if (!plan.AutoSequence) Missing("Static", target.First, target.Second, null, error.Message); }
                 yield return $"高速干渉　{++done} / {targets.Count} 組　干渉 {report.Sequence?.Blockers.Count ?? Confirmed.Count} 組";
             }
             report.ScreenedPairs = report.Findings.Count(f => f.Verdict == "Screened");
         }
 
-        private Sweep PrepareSweep(Step step, string other)
+        private IEnumerable<string> PrepareSweep(Sweep sweep, Step step, string other)
         {
-            var sweep = new Sweep(step, other, plan.ClearanceMm);
-            try
+            if (!stationary.TryGetValue((step.Moving, other), out var start) && plan.AutoSequence)
             {
-                if (!stationary.TryGetValue((step.Moving, other), out var start) && plan.AutoSequence)
-                {
-                    start = native.Inspect(items[step.Moving], items[other], plan.ClearanceMm,
-                        distanceLimit: plan.ClearanceMm, measureVolume: false);
-                    stationary[(step.Moving, other)] = stationary[(other, step.Moving)] = start;
-                }
-                if (plan.TryStartContact && step.AllowStartContactWith == null &&
-                    start?.Interference == false && start.DistanceMm <= NativeChecks.LinearNoiseMm)
-                    step.AllowStartContactWith = other;
-                if (start == null) sweep.Uncertain("完成位置の検査が完了していません。");
-                else sweep.Prepare(items[step.Moving], items[other], start);
+                var check = native.InspectSteps(items[step.Moving], items[other], plan.ClearanceMm, value => start = value,
+                    distanceLimit: plan.ClearanceMm, measureVolume: false);
+                foreach (var stage in CaptureSteps(check, ex => sweep.Uncertain(ex.Message)))
+                    yield return $"{stage}　{step.Moving} / {other}";
+                if (start == null) yield break;
+                stationary[(step.Moving, other)] = stationary[(other, step.Moving)] = start;
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { sweep.Uncertain(ex.Message); }
-            return sweep;
+            if (plan.TryStartContact && step.AllowStartContactWith == null &&
+                start?.Interference == false && start.DistanceMm <= NativeChecks.LinearNoiseMm)
+                step.AllowStartContactWith = other;
+            if (start == null) sweep.Uncertain("完成位置の検査が完了していません。");
+            else
+                foreach (var stage in CaptureSteps(sweep.Prepare(items[step.Moving], items[other], start, cancellation),
+                                                   ex => sweep.Uncertain(ex.Message)))
+                    yield return $"{stage}　{step.Id}";
         }
 
         private IEnumerable<string> Search(bool background)
@@ -224,14 +246,15 @@ namespace RunoutSw
                 {
                     var step = trial.Move;
                     var message = $"組立順を探索中　残り {ids.Count - result.Steps.Count} 点　{step.Moving}　{step.Id}";
-                    var sweep = PrepareSweep(step, trial.Partner);
+                    var sweep = new Sweep(step, trial.Partner, plan.ClearanceMm);
+                    foreach (var stage in PrepareSweep(sweep, step, trial.Partner)) yield return stage;
                     if (sweep.NeedsCalculation && engine == null) engine = new Geometry(plan.Backend, cancellation);
                     if (background && sweep.NeedsCalculation)
                     {
                         PendingCalculation = Task.Run(() => sweep.Evaluate(engine, cancellation), cancellation);
                         yield return message;
-                        PendingCalculation.GetAwaiter().GetResult();
-                        PendingCalculation = null;
+                        try { PendingCalculation.GetAwaiter().GetResult(); }
+                        finally { PendingCalculation = null; }
                     }
                     else sweep.Evaluate(engine, cancellation);
                     trial.Result = sweep.Result;
@@ -257,15 +280,20 @@ namespace RunoutSw
                 try
                 {
                     if (cache.Items.TryGetValue(id, out var item)) report.ReusedItems++;
-                    else cache.Items.Add(id, item = Scene.Capture(id, cache.QuickInterference));
+                    else cache.Items.Add(id, item = Scene.Capture(id, cache.QuickInterference, cancellation));
                     items.Add(id, item);
                 }
-                catch (Exception ex) { Missing("Input", id, null, null, ex.Message); }
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { Missing("Input", id, null, null, ex.Message); }
                 yield return $"形状を取得中　{i+1} / {ids.Count}　{id}";
             }
             report.CaptureMs = elapsed.ElapsedMilliseconds;
             report.Bodies = items.Values.Sum(i => i.Solids.Length);
             report.Faces = items.Values.Sum(i => i.Solids.Sum(b => b.FaceCount));
+            if (plan.Insertion != null)
+            {
+                foreach (string status in CaptureInsertion(background)) yield return status;
+                yield break;
+            }
             if (plan.AutoSequence)
             {
                 foreach (var status in Search(background)) yield return status;
@@ -285,7 +313,7 @@ namespace RunoutSw
                 for (int j = i+1; j < ids.Count; j++)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    Pair(ids[i], ids[j]);
+                    foreach (var stage in Pair(ids[i], ids[j])) yield return stage;
                     yield return $"完成位置を検査中　{++pair} / {ids.Count*(ids.Count-1)/2} 組";
                 }
             }
@@ -295,8 +323,8 @@ namespace RunoutSw
                 foreach (var item in items.Values)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    try { report.Findings.Add(Thickness.Sample(Scene.Model, item, plan.ThicknessMm.Value)); }
-                    catch (Exception ex) { Missing("Thickness", item.Id, null, null, ex.Message); }
+                    try { report.Findings.Add(Thickness.Sample(Scene.Model, item, plan.ThicknessMm.Value, cancellation)); }
+                    catch (Exception ex) when (!(ex is OperationCanceledException)) { Missing("Thickness", item.Id, null, null, ex.Message); }
                     yield return "肉厚を検査中　" + item.Id;
                 }
             }
@@ -304,14 +332,15 @@ namespace RunoutSw
             {
                 cancellation.ThrowIfCancellationRequested();
                 NativeItem at;
-                try { at = items[pose.Moving].At(native.Transform(pose)); }
-                catch (Exception ex) { Missing("Pose", pose.Moving, null, pose.Id, ex.Message); continue; }
+                try { at = items[pose.Moving].At(native.Transform(pose), cancellation); }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                { Missing("Pose", pose.Moving, null, pose.Id, ex.Message); continue; }
                 if (ids.Count < 2) Missing("Pose", pose.Moving, null, pose.Id, "姿勢を比較する相手を追加してください。");
                 foreach (var other in ids)
                 {
                     if (other == pose.Moving) continue;
                     cancellation.ThrowIfCancellationRequested();
-                    Pair(pose.Moving, other, pose, at);
+                    foreach (var stage in Pair(pose.Moving, other, pose, at)) yield return stage;
                     yield return "指定姿勢を検査中　" + pose.Id;
                 }
             }
@@ -330,7 +359,9 @@ namespace RunoutSw
                 foreach (var partner in placed)
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    sweeps.Add(PrepareSweep(step, partner));
+                    var sweep = new Sweep(step, partner, plan.ClearanceMm);
+                    foreach (var stage in PrepareSweep(sweep, step, partner)) yield return stage;
+                    sweeps.Add(sweep);
                     yield return "経路の検査を準備中　" + step.Id;
                 }
                 placed.Add(step.Moving);
@@ -369,7 +400,7 @@ namespace RunoutSw
                 report.Findings.Any(f => f.Verdict == "Unknown") ? "Unknown" :
                 report.ScreenedPairs > 0 ? "Screened" : "Pass";
             report.ElapsedMs = elapsed.ElapsedMilliseconds;
-            if (!plan.AutoSequence) report.SweepMs = report.ElapsedMs - start;
+            if (!plan.AutoSequence && plan.Insertion == null) report.SweepMs = report.ElapsedMs - start;
             return report;
         }
     }

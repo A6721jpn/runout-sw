@@ -18,9 +18,24 @@ namespace RunoutSw
         private Button export;
         private Button locate;
         private Button measure;
+        private Button useSavedPlan;
         private Finding[] visible = new Finding[0];
+        private Control ordinaryResultPanel;
+        private Control insertionResultPanel;
+        private bool savedReport;
 
         private Control ResultPanel()
+        {
+            ordinaryResultPanel = OrdinaryResultPanel();
+            insertionResultPanel = InsertionResultPanel();
+            insertionResultPanel.Visible = false;
+            var container = new Panel { Dock = DockStyle.Fill };
+            container.Controls.Add(ordinaryResultPanel);
+            container.Controls.Add(insertionResultPanel);
+            return container;
+        }
+
+        private Control OrdinaryResultPanel()
         {
             summary.Font = bold;
             filter.SelectedIndexChanged += (s, e) => FilterResults();
@@ -30,7 +45,9 @@ namespace RunoutSw
             measure.Visible = false;
             tips.SetToolTip(measure, "選択した 1 組の重なり体積を測定し、結果に追加します。");
             export.Enabled = locate.Enabled = false;
-            var tools = Strip(summary, summary, filter, locate, export);
+            var tools = Strip(summary, summary, filter, locate, ActionButton("結果を開く", OpenReport), export);
+            useSavedPlan = ActionButton("結果の条件を開く", () => LoadSettings(report.Plan));
+            useSavedPlan.Visible = false;
             results.Columns.AddRange(Column("判定", 98), Column("検査", 96), Column("工程・姿勢", 112),
                 Column("対象", 145, true), Column("相手", 145, true), Column("距離 mm", 110),
                 Column("重なり mm³", 132), Column("移動 mm", 110));
@@ -67,7 +84,7 @@ namespace RunoutSw
             };
             results.CurrentCellChanged += (s, e) => ShowDetail();
             results.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0) Attempt(LocateResult); };
-            return Stack(results, tools, results, Strip(detail, detail, measure));
+            return Stack(results, tools, results, Strip(detail, detail, measure, useSavedPlan));
         }
 
         private static string Kind(string kind)
@@ -99,6 +116,7 @@ namespace RunoutSw
 
         private void LocateResult()
         {
+            if (savedReport) return;
             var f = CurrentFinding;
             if (f == null || string.IsNullOrEmpty(f.First)) return;
             CheckActiveDocument();
@@ -132,8 +150,8 @@ namespace RunoutSw
         private void ShowDetail()
         {
             var f = CurrentFinding;
-            locate.Enabled = report != null && !string.IsNullOrEmpty(f?.First);
-            measure.Visible = report?.Plan.QuickInterference == true && f?.Interference == true;
+            locate.Enabled = !savedReport && report != null && !string.IsNullOrEmpty(f?.First);
+            measure.Visible = !savedReport && report?.Plan.QuickInterference == true && f?.Interference == true;
             measure.Enabled = f != null && !f.VolumeMeasurementMs.HasValue;
             if (f == null) { detail.Clear(); return; }
             var values = new[]
@@ -157,19 +175,19 @@ namespace RunoutSw
             ShowDetail();
         }
 
-        private void ShowConfirmed(Finding[] hits)
-        {
-            if (filter.SelectedIndex != 0) filter.SelectedIndex = 0;
-            visible = hits;
-            results.RowCount = hits.Length;
-            summary.Text = $"検査中　実体の干渉を確認した {hits.Length} 組";
-            summary.ForeColor = Fault;
-            tabs.SelectedTab = resultsPage;
-        }
-
-        private void ShowReport(Report result)
+        private void ShowReport(Report result, bool saved = false)
         {
             report = result;
+            savedReport = saved;
+            bool insertion = result.Insertion != null;
+            ordinaryResultPanel.Visible = !insertion;
+            insertionResultPanel.Visible = insertion;
+            if (insertion)
+            {
+                ShowInsertionReport(saved);
+                tabs.SelectedTab = resultsPage;
+                return;
+            }
             int failed = result.Findings.Count(f => f.Verdict == "Fail");
             int passed = result.Findings.Count(f => f.Verdict == "Pass");
             int unknown = result.Findings.Count(f => f.Verdict == "Unknown");
@@ -177,15 +195,17 @@ namespace RunoutSw
                 ? $"高速干渉　干渉 {failed}/{result.Findings.Count(f => f.Kind == "Static")} 組　候補なし {result.ScreenedPairs}　判定不能 {unknown}"
                 : $"総合 {Verdict(result.Verdict)}　　合格 {passed}　不合格 {failed}　判定不能 {unknown}";
             var sequence = result.Sequence;
-            if (sequence != null)
+            if (sequence?.Steps != null && sequence.Remaining != null)
                 summary.Text = sequence.Complete
                     ? $"組立順　{sequence.Steps.Count} 工程　通過 {passed} 組"
                     : $"探索未完了　残り {sequence.Remaining.Count} 点　不合格 {failed}　判定不能 {unknown}";
             summary.ForeColor = Tone(result.Verdict);
             export.Enabled = true;
+            useSavedPlan.Visible = saved;
             if (filter.SelectedIndex == 0) FilterResults();
             else filter.SelectedIndex = 0;
             tabs.SelectedTab = resultsPage;
+            if (saved) { Notice("保存した検査結果を開きました。対象を表示するには再検査してください。"); return; }
             if (sequence != null)
             {
                 string warning = sequence.NeedsRebuild ? "要再構築。更新後に再確認してください。　" : "";
@@ -210,9 +230,13 @@ namespace RunoutSw
         private void InvalidateReport()
         {
             if (report == null) return;
+            if (report.Insertion != null) host.ClearContactPreview();
             report = null;
+            insertionResultPanel.Visible = false;
+            ordinaryResultPanel.Visible = true;
             FilterResults();
             export.Enabled = false;
+            useSavedPlan.Visible = false;
             summary.Text = "未検査";
             summary.ForeColor = Muted;
             Notice("条件を変更しました。再度検査を実行してください。");

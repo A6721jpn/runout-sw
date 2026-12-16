@@ -103,16 +103,21 @@ namespace RunoutSw
         private DocumentInfo CheckActiveDocument()
         {
             var active = host.ReadDocument();
-            if (!SameDocument(active)) throw new InvalidOperationException("文書・構成・検査対象が変わりました。「文書を更新」を押してください。");
+            ValidateDocument(active);
             return active;
+        }
+
+        private void ValidateDocument(DocumentInfo active)
+        {
+            if (!SameDocument(active)) throw new InvalidOperationException("文書・構成・検査対象が変わりました。「文書を更新」を押してください。");
         }
 
         private void RefreshDocument()
         {
             var fresh = host.ReadDocument(true);
             bool keep = SameDocument(fresh);
-            if (document != null && !keep && (steps.RowCount > 0 || poses.RowCount > 0) &&
-                MessageBox.Show(this, "別の文書または構成を読み込むと、現在の工程と姿勢をリセットします。続けますか？",
+            if (document != null && !keep && (steps.RowCount > 0 || poses.RowCount > 0 || insertionEnabled.Checked) &&
+                MessageBox.Show(this, "別の文書または構成を読み込むと、現在の工程、姿勢、差し込み条件をリセットします。続けますか？",
                     "文書を更新", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             var include = keep ? new HashSet<string>(Included()) : null;
             document = fresh;
@@ -132,6 +137,7 @@ namespace RunoutSw
                 }
                 if (!keep)
                 {
+                    SetInsertionComponents(fresh);
                     steps.Rows.Clear();
                     poses.Rows.Clear();
                     var names = fresh.Items.Select(item => item.Id).Cast<object>().ToArray();
@@ -306,6 +312,7 @@ namespace RunoutSw
         private Plan ReadPlan(bool quickOnly = false)
         {
             if (document == null) throw new InvalidOperationException("文書を開き、「文書を更新」を押してください。");
+            if (!quickOnly && insertionEnabled.Checked) return ReadInsertionPlan();
             if (!quickOnly && (!steps.EndEdit() || !poses.EndEdit()))
                 throw new InvalidOperationException("入力中の工程または姿勢を確認してください。");
             var plan = new Plan
@@ -367,7 +374,9 @@ namespace RunoutSw
             foreach (var p in plan.Poses)
                 poses.Rows.Add(p.Id, p.Moving, p.Xmm.ToString("R"), p.Ymm.ToString("R"), p.Zmm.ToString("R"),
                     p.RxDeg.ToString("R"), p.RyDeg.ToString("R"), p.RzDeg.ToString("R"));
-            tabs.SelectedIndex = plan.AutoSequence || steps.RowCount > 0 ? 1 : poses.RowCount > 0 ? 2 : 0;
+            SetInsertionOptions(plan.Insertion);
+            if (plan.Insertion != null) tabs.SelectedTab = insertionPage;
+            else tabs.SelectedIndex = plan.AutoSequence || steps.RowCount > 0 ? 1 : poses.RowCount > 0 ? 2 : 0;
             if (plan.AutoSequence) { Notice("探索条件を読み込みました。「組立順を自動探索」で開始します。"); return; }
             Notice(plan.QuickInterference ? "高速干渉の対象を読み込みました。右下の「高速干渉」で開始します。" : "検査条件を読み込みました。");
         }

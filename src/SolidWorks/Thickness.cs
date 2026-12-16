@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -22,18 +23,20 @@ namespace RunoutSw
             internal Point3 Point, Normal;
         }
 
-        internal static Finding Sample(IModelDoc2 model, NativeItem item, double limit)
+        internal static Finding Sample(IModelDoc2 model, NativeItem item, double limit, CancellationToken cancellation)
         {
             double min = double.PositiveInfinity;
             Point3 at = default;
             int faces = 0, measured = 0, count = 0;
             foreach (var solid in item.Solids)
             {
+                cancellation.ThrowIfCancellationRequested();
                 var body = solid.Body;
-                var tess = Tessellator.Build(body, true);
+                var tess = Tessellator.Build(body, true, cancellation);
                 var probes = new List<Ray>();
                 foreach (IFace2 face in (object[])body.GetFaces())
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     int index = faces++;
                     var facets = (int[])tess.GetFaceFacets(face);
                     if (facets == null) continue;
@@ -48,8 +51,10 @@ namespace RunoutSw
                 var observed = new HashSet<int>();
                 for (int start = 0; start < probes.Count; start += 512)
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     var batch = probes.GetRange(start, Math.Min(512, probes.Count - start));
                     Cast(model, body, batch);
+                    cancellation.ThrowIfCancellationRequested();
                     foreach (var ray in batch)
                     {
                         double? mm = Wall(ray);
