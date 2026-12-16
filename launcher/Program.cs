@@ -15,14 +15,17 @@ namespace RunoutSw.Launcher
 {
     internal static class Program
     {
-        private const string Id = "{569583FC-CA84-43B0-BC79-AAEC8F95FFAB}";
+        private const string Id = "{" + AddinIdentity.Guid + "}";
         private const string Class = "RunoutSw.Addin";
+        private const string ManagedCategory = @"Implemented Categories\{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}";
         private const string Clsid = @"Software\Classes\CLSID\" + Id;
-        private const string ProgId = @"Software\Classes\" + Class;
+        private const string ProgId = @"Software\Classes\" + AddinIdentity.ProgId;
         private const string Addin = @"Software\SolidWorks\Addins\" + Id;
+        private const string AddinStartup = @"Software\SolidWorks\AddInsStartup\" + Id;
         private const string CatalogOwner = "RunoutSwManagedCatalog";
         private const string CatalogKey = @"HKLM\" + Addin;
         private static readonly string Library = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "RunoutSw.dll");
+        private static readonly Version ExpectedVersion = new Version(AddinIdentity.Version);
 
         [STAThread]
         private static int Main(string[] args)
@@ -34,19 +37,19 @@ namespace RunoutSw.Launcher
             {
                 if (args.Length == 1 && args[0] == "--unregister-catalog")
                 {
-                    RemoveCatalog();
+                    WithRegistrationLock(RemoveCatalog);
                     return 0;
                 }
                 if (args.Length == 1 && args[0] == "--unregister")
                 {
-                    WithRegistrationLock(Remove);
+                    WithRegistrationLock(() => Remove(Registry.CurrentUser));
                     return 0;
                 }
                 if (args.Length == 1 && args[0] == "--register")
                 {
+                    CheckAssemblyIdentity(Library);
                     var library = InteropSetup.Prepare(Library, InteropSetup.DefaultExecutable());
-                    EnsureCatalogRegistration();
-                    WithRegistrationLock(() => Register(library));
+                    WithRegistrationLock(() => Register(Registry.CurrentUser, library, EnsureCatalogRegistration));
                     return 0;
                 }
                 int pid;
@@ -56,14 +59,14 @@ namespace RunoutSw.Launcher
                          !int.TryParse(args[1], out pid) || pid <= 0)
                     throw new ArgumentException("Runout SW [plan.json] | --register | --unregister | --unregister-catalog | --load PID | --open PID [plan.json]");
                 if (pid == 0) return 0;
+                CheckAssemblyIdentity(Library);
                 var executable = InteropSetup.SessionExecutable(pid);
                 var app = Find(pid);
                 var runtimeLibrary = InteropSetup.Prepare(Library, executable);
-                EnsureCatalogRegistration();
                 dynamic plugin = null;
                 WithRegistrationLock(() =>
                 {
-                    Register(runtimeLibrary);
+                    Register(Registry.CurrentUser, runtimeLibrary, EnsureCatalogRegistration);
                     plugin = app.GetAddInObject(Id);
                     if (plugin != null) return;
 
@@ -73,9 +76,10 @@ namespace RunoutSw.Launcher
                     plugin = app.GetAddInObject(Id);
                 });
                 if (plugin == null) throw new InvalidOperationException(
-                    "Runout SW に接続できません。SOLIDWORKS の「ツール」→「アドイン」で Runout SW を有効にし、再度実行してください。" +
+                    "Runout SW に接続できません。SOLIDWORKS の「ツール」→「アドイン」で " + AddinIdentity.Title + " を有効にし、再度実行してください。" +
                     " 一覧に表示されない場合は、SOLIDWORKS を再起動してください。");
                 string response = plugin.Ping();
+                VerifyConnection(response, ExpectedVersion, pid);
                 if (fromFile || args.Length == 3) plugin.OpenPlan(Path.GetFullPath(args[args.Length - 1]));
                 else if (interactive || args[0] == "--open") plugin.OpenPanel();
                 Console.WriteLine(response);
@@ -87,6 +91,22 @@ namespace RunoutSw.Launcher
                 else Console.Error.WriteLine(error);
                 return 1;
             }
+        }
+
+        private static void VerifyConnection(string response, Version expectedVersion, int expectedPid)
+        {
+            const string prefix = "Runout SW ";
+            var fields = response?.Split(new[] { " / " }, StringSplitOptions.None);
+            if (fields == null || fields.Length != 2 || !fields[0].StartsWith(prefix, StringComparison.Ordinal) ||
+                !Version.TryParse(fields[0].Substring(prefix.Length), out var version) ||
+                !int.TryParse(fields[1], out var pid) || pid <= 0)
+                throw new InvalidOperationException("接続先から Runout SW の版と SOLIDWORKS の PID を確認できません。");
+            if (pid != expectedPid)
+                throw new InvalidOperationException("別の SOLIDWORKS が応答しました。選択した PID " + expectedPid +
+                    "、応答した PID " + pid + "。起動ファイルを開き直し、対象のウィンドウを選び直してください。");
+            if (version != expectedVersion)
+                throw new InvalidOperationException("選択した SOLIDWORKS で Runout SW " + version + " が応答しました。必要な版は " +
+                    expectedVersion + " です。対象の SOLIDWORKS を再起動してから、再度実行してください。");
         }
 
         private static int PickSession()
@@ -111,7 +131,7 @@ namespace RunoutSw.Launcher
 
         private static void WithRegistrationLock(Action action)
         {
-            using (var mutex = new Mutex(false, @"Local\RunoutSW.Registration"))
+            using (var mutex = new Mutex(false, @"Local\RunoutSW.Registration." + Id))
             {
                 try { mutex.WaitOne(); }
                 catch (AbandonedMutexException) { }
@@ -120,43 +140,81 @@ namespace RunoutSw.Launcher
             }
         }
 
-        private static void Register(string library)
+        private static AssemblyName CheckAssemblyIdentity(string library)
         {
             var name = AssemblyName.GetAssemblyName(library);
-            var user = Registry.CurrentUser;
+            if (name.Name != AddinIdentity.AssemblyName || name.Version != ExpectedVersion)
+                throw new InvalidOperationException("起動ファイルと RunoutSw.dll の版が一致しません。同じ ZIP をすべて展開してください。");
+            return name;
+        }
+
+        private static void Register(RegistryKey user, string library, Action ensureCatalog)
+        {
+            var name = CheckAssemblyIdentity(library);
+            CheckRegistrationVersion(user);
+            ensureCatalog();
             using (var key = user.CreateSubKey(Clsid))
             {
-                key.SetValue("", Class);
-                using (var prog = key.CreateSubKey("ProgID")) prog.SetValue("", Class);
+                key.SetValue("", AddinIdentity.Title);
+                using (var prog = key.CreateSubKey("ProgID")) prog.SetValue("", AddinIdentity.ProgId);
+                using (key.CreateSubKey(ManagedCategory)) { }
                 using (var server = key.CreateSubKey("InprocServer32"))
                 {
+                    var version = name.Version.ToString();
                     server.SetValue("", "mscoree.dll");
                     server.SetValue("ThreadingModel", "Both");
                     server.SetValue("RunoutSwPackage", new Uri(Library).AbsoluteUri);
+                    // SOLIDWORKS matches LoadAddIn against the real path. CLR activation also
+                    // needs the real path in the versioned key when the path contains spaces.
                     SetAssembly(server, name, library);
-                    using (var version = server.CreateSubKey(name.Version.ToString())) SetAssembly(version, name, library);
+                    using (var current = server.CreateSubKey(version)) SetAssembly(current, name, library);
                 }
             }
-            using (var key = user.CreateSubKey(ProgId + @"\CLSID")) key.SetValue("", Id);
+            using (var key = user.CreateSubKey(ProgId))
+            {
+                key.SetValue("", AddinIdentity.Title);
+                using (var clsid = key.CreateSubKey("CLSID")) clsid.SetValue("", Id);
+            }
         }
 
-        private static bool CatalogRegistered()
+        private static void CheckRegistrationVersion(RegistryKey user)
         {
-            using (var key = Registry.LocalMachine.OpenSubKey(Addin))
-                return key?.GetValue("Title") is string;
+            using (var server = user.OpenSubKey(Clsid + @"\InprocServer32"))
+            {
+                if (server == null || !server.GetSubKeyNames().Any(version =>
+                    version != AddinIdentity.Version && Version.TryParse(version, out _))) return;
+            }
+            throw new InvalidOperationException("同じアドイン識別子に別の版の Runout SW が登録されています。" +
+                "別の版を登録した起動ファイルを使うか、管理者にアドイン登録の確認を依頼してください。");
+        }
+
+        private static void CheckCatalogOwner(RegistryKey key)
+        {
+            if (!string.Equals(key.GetValue(CatalogOwner) as string, AddinIdentity.ProgId, StringComparison.Ordinal))
+                throw new InvalidOperationException("同じアドイン識別子に別のアドイン一覧の項目が登録されています。管理者に登録の確認を依頼してください。");
+        }
+
+        private static bool CatalogRegistered(RegistryKey machine)
+        {
+            using (var key = machine.OpenSubKey(Addin))
+            {
+                if (key == null) return false;
+                CheckCatalogOwner(key);
+                return string.Equals(key.GetValue("Title") as string, AddinIdentity.Title, StringComparison.Ordinal);
+            }
         }
 
         private static void EnsureCatalogRegistration()
         {
-            if (CatalogRegistered()) return;
+            if (CatalogRegistered(Registry.LocalMachine)) return;
             var reg = "\"" + Path.Combine(System.Environment.SystemDirectory, "reg.exe") + "\"";
             var add = reg + " add " + CatalogKey;
-            var registration = reg + " query " + CatalogKey + " /v Title >nul 2>&1 || (" +
+            var registration =
+                add + " /v " + CatalogOwner + " /t REG_SZ /d " + AddinIdentity.ProgId + " /f && " +
                 add + " /ve /t REG_DWORD /d 0 /f && " +
                 add + " /v Description /t REG_SZ /d \"Assembly and wall thickness inspection\" /f && " +
-                add + " /v " + CatalogOwner + " /t REG_SZ /d " + Class + " /f && " +
-                add + " /v Title /t REG_SZ /d \"Runout SW\" /f)";
-            if (!RunCatalogTool("cmd.exe", "/d /s /v:off /c \"" + registration + "\"") || !CatalogRegistered())
+                add + " /v Title /t REG_SZ /d \"" + AddinIdentity.Title + "\" /f";
+            if (!RunCatalogTool("cmd.exe", "/d /s /v:off /c \"" + registration + "\"") || !CatalogRegistered(Registry.LocalMachine))
                 throw new InvalidOperationException("SOLIDWORKS のアドイン一覧に Runout SW を登録できません。");
         }
 
@@ -165,8 +223,7 @@ namespace RunoutSw.Launcher
             using (var key = Registry.LocalMachine.OpenSubKey(Addin))
             {
                 if (key == null) return;
-                if (!string.Equals(key.GetValue(CatalogOwner) as string, Class, StringComparison.Ordinal))
-                    throw new InvalidOperationException("この起動ファイルで登録したアドイン一覧の項目が見つかりません。");
+                CheckCatalogOwner(key);
             }
             if (!RunCatalogTool("reg.exe", "delete " + CatalogKey + " /f"))
                 throw new InvalidOperationException("SOLIDWORKS のアドイン一覧から Runout SW を削除できません。");
@@ -200,12 +257,12 @@ namespace RunoutSw.Launcher
             key.SetValue("Class", Class);
             key.SetValue("Assembly", name.FullName);
             key.SetValue("RuntimeVersion", "v4.0.30319");
-            key.SetValue("CodeBase", new Uri(library).AbsoluteUri);
+            key.SetValue("CodeBase", library);
         }
 
-        private static void Remove()
+        private static void Remove(RegistryKey user)
         {
-            var user = Registry.CurrentUser;
+            CheckRegistrationVersion(user);
             using (var key = user.OpenSubKey(Clsid + @"\InprocServer32"))
             {
                 if (key == null) return;
@@ -213,7 +270,7 @@ namespace RunoutSw.Launcher
                 if (!string.Equals(registeredPackage, new Uri(Library).AbsoluteUri, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("別の場所の Runout SW が登録されています。");
             }
-            user.DeleteSubKeyTree(Addin, false);
+            user.DeleteSubKeyTree(AddinStartup, false);
             user.DeleteSubKeyTree(ProgId, false);
             user.DeleteSubKeyTree(Clsid, false);
         }

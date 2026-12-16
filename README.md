@@ -2,22 +2,22 @@
 
 Runout SW は SOLIDWORKS 用のアドインです。アセンブリで部品同士が干渉する箇所や、すきまが足りない箇所を調べられます。部品を直線で差し込める組立順を探すほか、自分で決めた順序でも経路を検査できます。単体部品では肉厚も調べられます。SLDASM と SLDPRT をそのまま使えるので、STEP への変換は不要です。
 
-## v0.4.0.0 をダウンロードして登録する
+## v0.4.0.1 をダウンロードして登録する
 
 対象環境は Windows x64、SOLIDWORKS 2026 SP4.1、.NET Framework 4.8 以降の 4.x です。CPU だけで検査できます。GPU を指定する場合は、倍精度に対応した OpenCL ドライバーが必要です。
 
-1. [v0.4.0.0 のリリースページ](https://github.com/A6721jpn/runout-sw/releases/tag/v0.4.0.0) の **Assets** から [RunoutSW-v0.4.0.0-win-x64.zip](https://github.com/A6721jpn/runout-sw/releases/download/v0.4.0.0/RunoutSW-v0.4.0.0-win-x64.zip) をダウンロードします。
+1. [v0.4.0.1 のリリースページ](https://github.com/A6721jpn/runout-sw/releases/tag/v0.4.0.1) の **Assets** から [RunoutSW-v0.4.0.1-win-x64.zip](https://github.com/A6721jpn/runout-sw/releases/download/v0.4.0.1/RunoutSW-v0.4.0.1-win-x64.zip) をダウンロードします。
 2. ZIP を右クリックして「すべて展開」を選びます。展開した **RunoutSW** フォルダーを使い続ける場所に置きます。
 3. SOLIDWORKS でアセンブリまたは部品を開き、検査する構成を選びます。アセンブリでは構成品を解決済みにします。SpeedPak を使っている場合は解除します。
-4. **RunoutSW.Launcher.exe** をダブルクリックします。SOLIDWORKS を複数起動している場合は、対象のウィンドウを選んで「開く」を押します。初回は PC 共通のアドイン一覧への登録に Windows の管理者承認が必要です。承認画面には Windows コマンド プロセッサが表示されます。
+4. **RunoutSW.Launcher.exe** をダブルクリックします。SOLIDWORKS を複数起動している場合は、対象のウィンドウを選んで「開く」を押します。初回は PC 共通のアドイン一覧への登録に Windows の管理者承認が必要です。承認画面には Windows コマンド プロセッサが表示されます。**Runout SW 0.4.0.1** は、以前の版と並んでアドイン一覧に表示されます。
 
 相互運用 DLL（Interop）は選択した SOLIDWORKS のインストール先から取得します。配布されたアドインのビルド時と DLL の版が異なる場合は読み込めません。対応する SOLIDWORKS を選ぶか、使用する版に合わせてビルドしてください。
 
-管理者承認後に SOLIDWORKS で検査画面が表示されるところまでの動作は未確認です。
+この配布 ZIP は隔離環境で、別の版の登録を保ったまま接続先の版とプロセスを確認できることを検証しました。実機の SOLIDWORKS でのアドイン読み込みと検査画面の表示は未確認です。
 
-接続できない場合は、SOLIDWORKS の「ツール」→「アドイン」で **Runout SW** を有効にしてから、起動ファイルを開き直します。一覧に表示されない場合は、SOLIDWORKS を再起動します。
+接続できない場合は、SOLIDWORKS の「ツール」→「アドイン」で **Runout SW 0.4.0.1** を有効にしてから、起動ファイルを開き直します。一覧に表示されない場合や別の版が応答した場合は、対象の SOLIDWORKS を再起動します。別の SOLIDWORKS が応答した場合は、起動ファイルを開き直して、検査するウィンドウを選び直します。
 
-検査画面を開き直すには、SOLIDWORKS の「Runout SW」メニューから「組立と肉厚を検査...」を選びます。SOLIDWORKS の再起動後は、もう一度起動ファイルを開きます。更新や登録の解除については、同梱の **INSTALL.txt** を参照してください。
+検査画面を開き直すには、SOLIDWORKS の「Runout SW 0.4.0.1」メニューから「組立と肉厚を検査...」を選びます。SOLIDWORKS の再起動後は、もう一度起動ファイルを開きます。更新や登録の解除については、同梱の **INSTALL.txt** を参照してください。
 
 ## 干渉とすきまを調べる
 

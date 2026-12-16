@@ -42,8 +42,10 @@ if (-not $msbuild) { throw 'MSBuild x64 is missing.' }
 & $msbuild "$PSScriptRoot\src\RunoutSw.csproj" /restore /t:Rebuild /nologo /verbosity:minimal /p:Configuration=Release "/p:SWInstall=$SWInstall"
 if ($LASTEXITCODE -ne 0) { throw 'Runout SW build failed.' }
 $compiler = Join-Path (Split-Path -Parent (Split-Path -Parent $msbuild)) 'Roslyn\csc.exe'
+$project = [xml](Get-Content -LiteralPath "$PSScriptRoot\src\RunoutSw.csproj" -Raw)
+$assembly = "$PSScriptRoot\src\bin\Release\$($project.Project.PropertyGroup.AssemblyName).dll"
 if ($Check) {
-    & "$PSScriptRoot\checks\check.ps1" -MSBuild $msbuild
+    & "$PSScriptRoot\checks\check.ps1" -MSBuild $msbuild -RunoutAssembly $assembly
 }
 
 $staging = Join-Path ([IO.Path]::GetTempPath()) ('runout-build-' + [Guid]::NewGuid().ToString('N'))
@@ -52,7 +54,8 @@ New-Item -ItemType Directory -Path $package -Force | Out-Null
 try {
     & $compiler /nologo /optimize /deterministic /debug- /target:winexe /platform:x64 /codepage:65001 /langversion:7.3 "/pathmap:$PSScriptRoot=/_" "/link:$SWInstall\SolidWorks.Interop.sldworks.dll" "/out:$package\RunoutSW.Launcher.exe" "$PSScriptRoot\launcher\Program.cs" "$PSScriptRoot\launcher\InteropSetup.cs" "$PSScriptRoot\src\VersionInfo.cs"
     if ($LASTEXITCODE) { throw 'Launcher build failed.' }
-    $packageFiles = 'src\bin\Release\RunoutSw.dll', 'INSTALL.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md'
+    Copy-Item -LiteralPath $assembly -Destination (Join-Path $package 'RunoutSw.dll')
+    $packageFiles = 'INSTALL.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md'
     $packageFiles | ForEach-Object {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $_) -Destination $package
     }

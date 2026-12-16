@@ -99,8 +99,10 @@ namespace RunoutSw.Launcher
             {
                 var copy = Path.Combine(directory, Path.GetFileName(sources[i]));
                 if (!File.Exists(copy) || HashFile(copy) != hashes[i])
-                    throw new IOException("Runout SW のローカルコピーを確認できません。SOLIDWORKS を終了し、" +
-                        "「%LOCALAPPDATA%\\RunoutSW\\Runtime」を削除してから起動し直してください。");
+                    throw new IOException("Runout SW のローカルコピーを確認できません。" +
+                        "次のフォルダーが残っている場合は、SOLIDWORKS を終了し、そのフォルダーだけを削除してください。" +
+                        Environment.NewLine + directory + Environment.NewLine +
+                        "起動ファイルを開き直してください。");
             }
         }
 

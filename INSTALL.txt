@@ -1,4 +1,4 @@
-Runout SW v0.4.0.0 のインストールと更新
+Runout SW v0.4.0.1 のインストールと更新
 
 必要な環境
 
@@ -10,27 +10,31 @@ Windows x64、SOLIDWORKS 2026 SP4.1、.NET Framework 4.8 以降の 4.x を用意
 1. ZIP をすべて展開します。RunoutSW.Launcher.exe と RunoutSw.dll を同じフォルダーに置きます。
 2. SOLIDWORKS で検査する部品またはアセンブリを開きます。
 3. RunoutSW.Launcher.exe をダブルクリックします。複数のウィンドウが表示された場合は、検査するウィンドウを選びます。
-4. 初回は PC 共通のアドイン一覧への登録に Windows の管理者承認が必要です。承認画面には Windows コマンド プロセッサが表示されます。
+4. 初回は PC 共通のアドイン一覧に「Runout SW 0.4.0.1」を登録するため、Windows の管理者承認が必要です。別の版を登録済みでも、この版の初回は承認が必要です。承認画面には Windows コマンド プロセッサが表示されます。「Runout SW 0.4.0.1」は、以前の版と並んでアドイン一覧に表示されます。
 
 起動した SOLIDWORKS の実行ファイルと同じフォルダーから API DLL 3 本が取得されます。
 アドインと API DLL は %LOCALAPPDATA%\RunoutSW\Runtime にコピーされ、現在の Windows ユーザーに登録されます。
-管理者承認後に SOLIDWORKS で検査画面が表示されるところまでの動作は未確認です。
+この配布 ZIP は隔離環境で、別の版の登録を保ったまま接続先の版とプロセスを確認できることを検証しました。実機の SOLIDWORKS でのアドイン読み込みと検査画面の表示は未確認です。
 SOLIDWORKS を再起動した後は、必要に応じて起動ファイルを開き直します。
-接続できない場合は、SOLIDWORKS の「ツール」→「アドイン」で Runout SW を有効にしてから、起動ファイルを開き直します。一覧に表示されない場合は、SOLIDWORKS を再起動します。
+検査画面は SOLIDWORKS の「Runout SW 0.4.0.1」メニューからも開けます。
+接続できない場合は、SOLIDWORKS の「ツール」→「アドイン」で「Runout SW 0.4.0.1」を有効にしてから、起動ファイルを開き直します。一覧に表示されない場合や別の版が応答した場合は、対象の SOLIDWORKS を再起動します。
+別の SOLIDWORKS が応答した場合は、起動ファイルを開き直して、検査するウィンドウを選び直します。
 
 更新
 
 1. 作業中のファイルを保存し、SOLIDWORKS を終了します。
 2. 新しい ZIP を別のフォルダーに展開します。
 3. SOLIDWORKS を起動し、新しいフォルダーの RunoutSW.Launcher.exe を開きます。
-4. 検査画面が表示されたら、以前に展開したフォルダーを削除できます。
+4. 以前の版は別のアドインとして残ります。不要になった版は、その版の手順で登録を解除してから、展開したフォルダーを削除します。
 
 登録の解除
 
 1. SOLIDWORKS を終了します。
 2. 登録に使ったフォルダーで、ターミナルから .\RunoutSW.Launcher.exe --unregister を実行します。
 3. この PC のアドイン一覧からも削除する場合は、同じフォルダーで .\RunoutSW.Launcher.exe --unregister-catalog を実行し、Windows の管理者承認を行います。
-4. 展開したフォルダーを削除します。ローカルコピーも消す場合は、%LOCALAPPDATA%\RunoutSW\Runtime を削除します。
+4. 展開したフォルダーを削除します。
+
+ローカルコピーを確認できないという警告が出た場合は、SOLIDWORKS を終了します。警告に表示されたフォルダーが残っていれば、そのフォルダーだけを削除し、起動ファイルを開き直します。各版のコピーは %LOCALAPPDATA%\RunoutSW\Runtime にまとめて置かれます。
 
 API DLL が見つからない場合は、選んだ SOLIDWORKS のインストールを確認します。
 版が一致しない場合は、対応する SOLIDWORKS を選ぶか、使用する SOLIDWORKS の版で Runout SW をビルドします。

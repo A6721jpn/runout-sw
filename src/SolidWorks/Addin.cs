@@ -12,12 +12,12 @@ using SolidWorks.Interop.swpublished;
 namespace RunoutSw
 {
     [ComVisible(true)]
-    [Guid("569583FC-CA84-43B0-BC79-AAEC8F95FFAB")]
-    [ProgId("RunoutSw.Addin")]
+    [Guid(AddinIdentity.Guid)]
+    [ProgId(AddinIdentity.ProgId)]
     [ClassInterface(ClassInterfaceType.AutoDispatch)]
     public sealed class Addin : ISwAddin
     {
-        private const int Group = 42151;
+        private const int Group = AddinIdentity.CommandGroup;
         private ISldWorks app;
         private ICommandManager commands;
         private Control dispatcher;
@@ -38,7 +38,7 @@ namespace RunoutSw
                 host = new InspectionHost(app);
                 commands = app.GetCommandManager(Cookie);
                 int error = 0;
-                var group = commands.CreateCommandGroup2(Group, "Runout SW", "組立検証", "Runout SW", -1, false, ref error);
+                var group = commands.CreateCommandGroup2(Group, AddinIdentity.Title, "組立検証", AddinIdentity.Title, -1, false, ref error);
                 if (group == null) throw new InvalidOperationException("Runout SW command group " + error);
                 int index = group.AddCommandItem2("組立と肉厚を検査...", -1,
                     "干渉、すきま、組立経路、指定姿勢、肉厚を検査", "Runout SW", -1,
